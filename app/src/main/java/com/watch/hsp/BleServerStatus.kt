@@ -24,6 +24,26 @@ data class WatchDeviceStatus(
     val receivedAtMillis: Long? = null
 )
 
+enum class WatchOtaState(val code: Int) {
+    IDLE(0),
+    CHECKING(1),
+    UPDATE_AVAILABLE(2),
+    UP_TO_DATE(3),
+    PREPARING(4),
+    REBOOTING(5),
+    FAILED(6);
+
+    companion object {
+        fun fromCode(code: Int): WatchOtaState? = entries.firstOrNull { it.code == code }
+    }
+}
+
+data class WatchOtaStatus(
+    val state: WatchOtaState = WatchOtaState.IDLE,
+    val progressPercent: Int = 0,
+    val receivedAtMillis: Long? = null
+)
+
 data class BleUiState(
     val hasBleHardware: Boolean = false,
     val bluetoothEnabled: Boolean = false,
@@ -43,6 +63,7 @@ data class BleUiState(
     val syncChannelReady: Boolean = false,
     val watchAddress: String? = null,
     val watchStatus: WatchDeviceStatus = WatchDeviceStatus(),
+    val otaStatus: WatchOtaStatus = WatchOtaStatus(),
     val ringing: Boolean = false,
     val lastMessage: String = "等待启动服务"
 )

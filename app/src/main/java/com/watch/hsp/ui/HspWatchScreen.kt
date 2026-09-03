@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import com.watch.hsp.BleProtocol
 import com.watch.hsp.BleUiState
 import com.watch.hsp.R
+import com.watch.hsp.WatchOtaState
 import com.watch.hsp.data.PhoneNotification
 import com.watch.hsp.data.WatchNotificationRepository
 import java.text.SimpleDateFormat
@@ -108,6 +109,9 @@ fun HspWatchScreen(
     onStopService: () -> Unit,
     onFindWatch: () -> Unit,
     onSyncPhoneData: () -> Unit,
+    onCheckWatchUpdate: () -> Unit,
+    onInstallWatchUpdate: () -> Unit,
+    onOpenNetworkSharing: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onClearNotifications: () -> Unit,
     onStopRinging: () -> Unit,
@@ -148,7 +152,10 @@ fun HspWatchScreen(
                 HspPage.Device -> DevicePage(
                     state = state,
                     onStartService = onStartService,
-                    onStopService = onStopService
+                    onStopService = onStopService,
+                    onCheckWatchUpdate = onCheckWatchUpdate,
+                    onInstallWatchUpdate = onInstallWatchUpdate,
+                    onOpenNetworkSharing = onOpenNetworkSharing
                 )
 
                 HspPage.Sync -> SyncPage(state = state, onSyncPhoneData = onSyncPhoneData)
@@ -432,8 +439,12 @@ private fun VerticalRule() {
 private fun DevicePage(
     state: BleUiState,
     onStartService: () -> Unit,
-    onStopService: () -> Unit
+    onStopService: () -> Unit,
+    onCheckWatchUpdate: () -> Unit,
+    onInstallWatchUpdate: () -> Unit,
+    onOpenNetworkSharing: () -> Unit
 ) {
+    var showInstallConfirmation by rememberSaveable { mutableStateOf(false) }
     val canStartService = state.hasBleHardware && state.bluetoothEnabled && state.blePermissionsGranted
     val serviceEnabled = state.serviceRunning
     val battery = state.watchStatus.batteryPercent?.let { "$it%" } ?: "--"
@@ -441,6 +452,58 @@ private fun DevicePage(
         !state.watchStatus.batteryValid -> "等待状态"
         state.watchStatus.charging -> "充电中"
         else -> "未充电"
+    }
+    val otaBusy = state.otaStatus.state in setOf(
+        WatchOtaState.CHECKING,
+        WatchOtaState.PREPARING,
+        WatchOtaState.REBOOTING
+    )
+    val otaActionLabel = when (state.otaStatus.state) {
+        WatchOtaState.CHECKING -> "正在检查"
+        WatchOtaState.UPDATE_AVAILABLE -> "下载并安装"
+        WatchOtaState.UP_TO_DATE -> "再次检查"
+        WatchOtaState.PREPARING -> "正在准备"
+        WatchOtaState.REBOOTING -> "正在重启"
+        WatchOtaState.FAILED -> "重新检查"
+        WatchOtaState.IDLE -> "检查更新"
+    }
+    val otaStateLabel = when (state.otaStatus.state) {
+        WatchOtaState.IDLE -> "等待检查"
+        WatchOtaState.CHECKING -> "检查中 ${state.otaStatus.progressPercent}%"
+        WatchOtaState.UPDATE_AVAILABLE -> "发现新版本"
+        WatchOtaState.UP_TO_DATE -> "已是最新版本"
+        WatchOtaState.PREPARING -> "准备中 ${state.otaStatus.progressPercent}%"
+        WatchOtaState.REBOOTING -> "即将进入升级"
+        WatchOtaState.FAILED -> "检查失败"
+    }
+    val otaStateColor = when (state.otaStatus.state) {
+        WatchOtaState.UPDATE_AVAILABLE, WatchOtaState.UP_TO_DATE -> AppGreen
+        WatchOtaState.FAILED -> AppRed
+        WatchOtaState.CHECKING, WatchOtaState.PREPARING, WatchOtaState.REBOOTING -> AppBlue
+        WatchOtaState.IDLE -> AppMuted
+    }
+
+    if (showInstallConfirmation) {
+        AlertDialog(
+            onDismissRequest = { if (!otaBusy) showInstallConfirmation = false },
+            title = { Text("安装手表更新") },
+            text = { Text("手表将重启进入升级界面。请保持手机蓝牙网络共享开启，并确保手表正在充电或电量不低于 40%。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showInstallConfirmation = false
+                        onInstallWatchUpdate()
+                    }
+                ) {
+                    Text("开始安装", color = AppPrimary)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showInstallConfirmation = false }) {
+                    Text("取消")
+                }
+            }
+        )
     }
 
     PageColumn {
@@ -520,6 +583,54 @@ private fun DevicePage(
                 value = if (state.syncChannelReady) "已就绪" else "等待连接",
                 valueColor = if (state.syncChannelReady) AppGreen else AppMuted
             )
+        }
+
+        Spacer(Modifier.height(28.dp))
+        SectionHeader("软件更新", otaStateLabel, otaStateColor)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = PanelShape,
+            color = AppSurface,
+            border = BorderStroke(1.dp, AppLine)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconTile(AppIcon.Cloud, AppBlueSoft, AppBlue, Modifier.size(44.dp), iconSize = 23.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("手表系统", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = AppText)
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            "当前版本 ${state.watchStatus.firmwareVersion ?: "等待信息"}",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontSize = 12.sp,
+                            color = AppMuted
+                        )
+                    }
+                    Text(
+                        "${state.otaStatus.progressPercent}%",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = otaStateColor
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                PrimaryButton(
+                    label = otaActionLabel,
+                    icon = AppIcon.Sync,
+                    enabled = state.commandChannelReady && !otaBusy,
+                    onClick = {
+                        if (state.otaStatus.state == WatchOtaState.UPDATE_AVAILABLE) {
+                            showInstallConfirmation = true
+                        } else {
+                            onCheckWatchUpdate()
+                        }
+                    }
+                )
+                Spacer(Modifier.height(10.dp))
+                SecondaryButton("打开网络共享设置", AppIcon.Radio, onOpenNetworkSharing)
+            }
         }
     }
 }

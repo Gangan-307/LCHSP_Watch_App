@@ -1,6 +1,6 @@
 # HSP Watch
 
-HSP Watch 是一个运行在 Android 手机端的 BLE 手表伴侣 App，用于连接 HSP 手表，实现手机与手表互相查找、手表状态展示，以及手机时间、位置、城市和天气向手表的一次性同步。Android 端采用五标签 Compose 界面：首页、设备、同步、通知和更多。
+HSP Watch 是一个运行在 Android 手机端的 BLE 手表伴侣 App，用于连接 HSP 手表，实现手机与手表互相查找、手表状态展示、主固件 OTA 控制，以及手机时间、位置、城市和天气向手表的一次性同步。Android 端采用五标签 Compose 界面：首页、设备、同步、通知和更多。
 
 > 当前仓库包含 Android App 和 `design/` 下的静态网页设计原型，不包含 LVGL/SquareLine 手表 UI 或手表固件。`BleServerService` 虽然沿用了 Server 命名，实际实现的是 Android BLE GATT Client。
 
@@ -13,6 +13,7 @@ HSP Watch 是一个运行在 Android 手机端的 BLE 手表伴侣 App，用于�
 - 接收并展示手表电量、充电状态、步数、卡路里、距离和固件版本
 - 连接成功后自动同步手机时间，并在获得定位授权后同步位置、城市和天气
 - 支持用户手动触发一次手机数据同步
+- 支持检查手表更新、确认安装、显示 OTA 状态并打开 Android 网络共享设置
 - 读取短信、微信、QQ/TIM 通知，缓存最近 5 条，并在连接恢复后补发
 - 展示权限、蓝牙、扫描、连接、协议和通知通道状态
 - 适配 Android 12+ 蓝牙权限、Android 13+ 通知权限和定位运行时权限
@@ -198,7 +199,17 @@ Android 同一时刻只允许一个未完成的 GATT write，因此时间、位�
 
 定位权限不是 Android 12+ BLE 扫描的前置条件。拒绝定位权限后，互相查找、手表状态和时间同步仍可使用，只是不发送位置、城市和天气。
 
-### 9. 停止与资源清理
+### 9. 主固件 OTA
+
+设备页通过 `CONTROL` 向手表发送检查更新和安装命令，并通过 `STATE` Notify 接收
+OTA 状态与进度。App 只承担控制和状态展示，不下载或中转固件；用户需从设备页打开
+Android 网络共享设置，让手表通过 Bluetooth PAN 访问已配置的 OTA 服务。
+
+安装前手表会检查 PAN、电量、充电状态以及本地音乐/录音占用。确认安装后手表重启到
+独立 DFU Loader，由 Loader 下载、校验并写入 `main.bin`。BLE 断开时 App 会清空旧的
+OTA 状态，避免升级重启后页面持续显示“正在重启”。
+
+### 10. 停止与资源清理
 
 用户点击“停止服务”后，App 会停止手机提醒、取消所有扫描/连接/重连定时任务、停止 BLE 扫描、断开并关闭 GATT，然后将服务和连接状态复位。
 
@@ -211,7 +222,7 @@ Android 同一时刻只允许一个未完成的 GATT write，因此时间、位�
 | 页面 | 展示内容 | 真实操作与数据来源 |
 | --- | --- | --- |
 | 首页 | 连接状态、手表电量/固件、今日步数/卡路里/距离 | “查找手表”；手表发起查找时改为“停止手机响铃”。运动和设备数据仅来自 `DEVICE_STATUS` Notify。 |
-| 设备 | 后台连接服务、BLE 地址、设备状态和同步通道 | 服务开关对应 `BleServerService.start()` / `stop()`。 |
+| 设备 | 后台连接服务、BLE 地址、设备状态、同步通道和软件更新 | 可检查/安装手表更新，并打开 Android 网络共享设置。 |
 | 同步 | 时间、位置、城市、天气、歌词和封面的可用状态 | “立即同步”对应 `BleServerService.syncPhoneData()`。 |
 | 通知 | 通知读取授权、支持来源、最近 3 条缓存 | “管理通知读取”打开 Android 通知使用权设置；可手动清除手机端缓存。消息来自 `WatchNotificationRepository`，仓库最多保存 5 条。 |
 | 更多 | 手机蓝牙、所需权限、本地数据和 BLE 诊断 | 检查权限、按需开启蓝牙，以及展开前台服务、扫描、GATT 和通道诊断。 |
@@ -260,8 +271,8 @@ Android 同一时刻只允许一个未完成的 GATT write，因此时间、位�
 | 名称 | UUID | App 当前用途 |
 | --- | --- | --- |
 | HSP Service | `2d6a5000-8d5c-4f6a-a9b2-1c0c9e7a1000` | 扫描过滤和服务发现 |
-| Control Characteristic | `2d6a5001-8d5c-4f6a-a9b2-1c0c9e7a1000` | 手机写入查找手表命令 |
-| State Characteristic | `2d6a5002-8d5c-4f6a-a9b2-1c0c9e7a1000` | 手表 Notify 查找手机开始/停止命令 |
+| Control Characteristic | `2d6a5001-8d5c-4f6a-a9b2-1c0c9e7a1000` | 手机写入查找手表和 OTA 命令 |
+| State Characteristic | `2d6a5002-8d5c-4f6a-a9b2-1c0c9e7a1000` | 手表 Notify 查找手机和 OTA 状态 |
 | Sync Characteristic | `2d6a5003-8d5c-4f6a-a9b2-1c0c9e7a1000` | 手机写入时间、位置、城市和天气快照；可选兼容能力 |
 | Device Status Characteristic | `2d6a5004-8d5c-4f6a-a9b2-1c0c9e7a1000` | 手表 Notify 设备和运动状态 |
 | CCCD | `00002902-0000-1000-8000-00805f9b34fb` | 开启 Notify |
@@ -281,6 +292,18 @@ Android 同一时刻只允许一个未完成的 GATT write，因此时间、位�
 | 手表 -> 手机 | `PHONE_COMMAND_FIND_STOP` | `0x02` | 已处理，停止手机提醒 |
 | 手机 -> 手表 | `WATCH_COMMAND_FIND_START` | `0x11` | 已发送，启动手表提醒 |
 | 手机 -> 手表 | `WATCH_COMMAND_FIND_STOP` | `0x12` | 已定义，但没有 Service action 或 UI 入口 |
+
+OTA 控制命令同样为 2 字节：`[command, sequence]`。
+
+| 方向 | 命令 | 值 | 数据格式 |
+| --- | --- | ---: | --- |
+| 手机 -> 手表 | `WATCH_COMMAND_OTA_CHECK` | `0x13` | 2 字节命令包 |
+| 手机 -> 手表 | `WATCH_COMMAND_OTA_INSTALL` | `0x14` | 2 字节命令包 |
+| 手表 -> 手机 | `PHONE_COMMAND_OTA_STATUS` | `0x06` | `[0x06, sequence, state, progress]` |
+
+`state` 取值为 `0` 空闲、`1` 检查中、`2` 有更新、`3` 已是最新、`4` 准备安装、
+`5` 即将重启、`6` 失败；`progress` 范围为 0 到 100。当前进度表示主固件状态机阶段，
+重启后的实际下载进度显示在手表 DFU Loader 上，不通过 BLE 回传。
 
 当前 App 也兼容只包含命令字的 1 字节 `STATE` Notify，此时缺失的 sequence 按 `0` 处理；规范发送端仍应使用完整的 2 字节包。
 
@@ -436,7 +459,7 @@ BLE 扫描、GATT 连接、铃声和振动需要真机验证，模拟器通常�
 ./gradlew test
 ```
 
-`BleProtocolTest` 当前覆盖城市同步包的 ASCII 转换和 19 字节截断。状态包解码、时间/位置/天气包、BLE 重连状态机、同步写队列、Open-Meteo JSON、权限分支和 Compose 业务流程仍未覆盖；仓库中也保留了 Android 模板测试。完整行为仍需 Android BLE 真机联调。
+`BleProtocolTest` 当前覆盖 OTA 状态解析、城市同步包、长通知/歌词分片以及封面分片和 CRC。设备状态包、时间/位置/天气包、BLE 重连状态机、同步写队列、Open-Meteo JSON、权限分支和 Compose 业务流程仍未完整覆盖；完整行为仍需 Android BLE 真机联调。
 
 ## 当前实现边界
 
@@ -449,9 +472,9 @@ BLE 扫描、GATT 连接、铃声和振动需要真机验证，模拟器通常�
 - 定位、城市、天气和 `SYNC` 写入失败后没有自动重试；城市与天气异步完成的顺序不保证
 - `SYNC` 是可选特征，旧固件仍可使用互相查找和设备状态，但不能同步手机数据
 - 没有 `readCharacteristic()` 状态兜底，初始状态完全依赖手表主动 Notify
-- 断线或停止服务时不会清空上一次手表状态，页面可能保留旧电量和运动数据
+- 真实 BLE 断线会清空 OTA 状态，但电量和运动数据仍可能保留到下一次状态通知
 - `bleEnabled`、`companionConnected` 和状态接收时间已解析，但正式 UI 尚未展示
-- 没有 Room/SQLite、运动历史、自建后端、账号体系、持久化云同步或 OTA 流程；网络仅用于一次性天气和可能的城市查询
+- 没有 Room/SQLite、运动历史、自建后端、账号体系或持久化云同步；OTA 固件由手表经 PAN 从固件配置的服务下载
 - 没有 BLE 日志导出、抓包教程或 BLE mock/仪器自动化测试
 
 ## 后续计划
@@ -463,7 +486,7 @@ BLE 扫描、GATT 连接、铃声和振动需要真机验证，模拟器通常�
 - 展示状态更新时间，并在断线后标记或清除陈旧数据
 - 为其余协议包、状态解析、连接状态机、同步队列和 Compose 交互补充自动化测试
 - 补充 BLE 日志导出、抓包和真机联调文档
-- 设计并实现 OTA 升级流程
+- 为 OTA 增加业务 ACK、超时恢复和 Loader 下载进度回传
 
 ## 贡献
 

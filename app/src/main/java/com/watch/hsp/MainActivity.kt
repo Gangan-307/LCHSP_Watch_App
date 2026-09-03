@@ -91,6 +91,11 @@ private fun HspWatchApp() {
         onStopService = { BleServerService.stop(context) },
         onFindWatch = { BleServerService.findWatch(context) },
         onSyncPhoneData = { BleServerService.syncPhoneData(context) },
+        onCheckWatchUpdate = { BleServerService.checkWatchUpdate(context) },
+        onInstallWatchUpdate = { BleServerService.installWatchUpdate(context) },
+        onOpenNetworkSharing = {
+            context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+        },
         onOpenNotificationAccess = {
             context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         },

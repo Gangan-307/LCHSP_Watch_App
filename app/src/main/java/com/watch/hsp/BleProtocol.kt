@@ -32,10 +32,13 @@ object BleProtocol {
     const val PHONE_COMMAND_NOTIFICATION_CLEAR: Byte = 0x03
     const val PHONE_COMMAND_NOTIFICATION_DELETE: Byte = 0x04
     const val PHONE_COMMAND_PHOTO_REQUEST: Byte = 0x05
+    const val PHONE_COMMAND_OTA_STATUS: Byte = 0x06
 
     /** CONTROL writes: ask the watch to start or stop vibrating. */
     const val WATCH_COMMAND_FIND_START: Byte = 0x11
     const val WATCH_COMMAND_FIND_STOP: Byte = 0x12
+    const val WATCH_COMMAND_OTA_CHECK: Byte = 0x13
+    const val WATCH_COMMAND_OTA_INSTALL: Byte = 0x14
 
     const val SYNC_COMMAND_TIME: Byte = 0x21
     const val SYNC_COMMAND_LOCATION: Byte = 0x22
@@ -78,6 +81,18 @@ object BleProtocol {
     const val PHOTO_MAX_BYTES = 16 * 1024
 
     fun packet(command: Byte, sequence: Byte): ByteArray = byteArrayOf(command, sequence)
+
+    fun decodeOtaStatus(packet: ByteArray): WatchOtaStatus? {
+        if (packet.size < 4 || packet[0] != PHONE_COMMAND_OTA_STATUS) return null
+        val state = WatchOtaState.fromCode(packet[2].toInt() and 0xff) ?: return null
+        val progress = packet[3].toInt() and 0xff
+        if (progress > 100) return null
+        return WatchOtaStatus(
+            state = state,
+            progressPercent = progress,
+            receivedAtMillis = System.currentTimeMillis()
+        )
+    }
 
     /** UTC seconds u32 LE followed by the phone's UTC offset in minutes i16 LE. */
     fun buildTimeSyncPacket(nowMillis: Long = System.currentTimeMillis()): ByteArray {

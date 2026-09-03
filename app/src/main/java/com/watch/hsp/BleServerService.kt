@@ -82,6 +82,8 @@ class BleServerService : Service() {
         private const val ACTION_FIND_WATCH = "com.watch.hsp.action.FIND_WATCH"
         private const val ACTION_STOP_RINGING = "com.watch.hsp.action.STOP_RINGING"
         private const val ACTION_SYNC_PHONE_DATA = "com.watch.hsp.action.SYNC_PHONE_DATA"
+        private const val ACTION_CHECK_WATCH_UPDATE = "com.watch.hsp.action.CHECK_WATCH_UPDATE"
+        private const val ACTION_INSTALL_WATCH_UPDATE = "com.watch.hsp.action.INSTALL_WATCH_UPDATE"
 
         private const val SCAN_TIMEOUT_MS = 15_000L
         private const val SCAN_ACTIVATION_GRACE_MS = 1_000L
@@ -113,6 +115,12 @@ class BleServerService : Service() {
         fun findWatch(context: Context) = sendForegroundCommand(context, ACTION_FIND_WATCH)
 
         fun syncPhoneData(context: Context) = sendForegroundCommand(context, ACTION_SYNC_PHONE_DATA)
+
+        fun checkWatchUpdate(context: Context) =
+            sendForegroundCommand(context, ACTION_CHECK_WATCH_UPDATE)
+
+        fun installWatchUpdate(context: Context) =
+            sendForegroundCommand(context, ACTION_INSTALL_WATCH_UPDATE)
 
         fun stop(context: Context) {
             context.stopService(Intent(context, BleServerService::class.java))
@@ -173,6 +181,8 @@ class BleServerService : Service() {
     private var isConnecting = false
     private var connectingFromCachedAddress = false
     private var pendingFindWatch = false
+    private var pendingOtaCommand: Byte? = null
+    private var controlWriteDescription = "手表命令"
     private var pendingPhoneSync = false
     @Volatile private var photoRequestInFlight = false
     private var photoGeneration = 0
@@ -313,6 +323,18 @@ class BleServerService : Service() {
                 ensureForeground()
                 startBleClient(userInitiated = true)
                 requestPhoneSync()
+            }
+            ACTION_CHECK_WATCH_UPDATE -> {
+                pendingOtaCommand = BleProtocol.WATCH_COMMAND_OTA_CHECK
+                ensureForeground()
+                startBleClient(userInitiated = true)
+                sendOtaCommand(BleProtocol.WATCH_COMMAND_OTA_CHECK)
+            }
+            ACTION_INSTALL_WATCH_UPDATE -> {
+                pendingOtaCommand = BleProtocol.WATCH_COMMAND_OTA_INSTALL
+                ensureForeground()
+                startBleClient(userInitiated = true)
+                sendOtaCommand(BleProtocol.WATCH_COMMAND_OTA_INSTALL)
             }
             else -> {
                 ensureForeground()
@@ -543,6 +565,7 @@ class BleServerService : Service() {
             BleServerStatus.update {
                 it.copy(connected = false, commandChannelReady = false, statusChannelReady = false,
                     syncChannelReady = false,
+                    otaStatus = WatchOtaStatus(),
                     lastMessage = "手表连接已断开：$status")
             }
             if (useScanFallback) scheduleScanFallback("缓存地址不可用，正在扫描手表")
@@ -617,6 +640,7 @@ class BleServerService : Service() {
                     }
                     Log.i(TAG, "HSP device status notification subscribed")
                     if (pendingFindWatch) sendFindWatchCommand()
+                    pendingOtaCommand?.let { command -> sendOtaCommand(command) }
                     syncSavedNotifications()
                     mediaLyricsMonitor.syncNow()
                     pendingPhoneSync = true
@@ -651,9 +675,11 @@ class BleServerService : Service() {
             when (characteristic.uuid) {
                 BleProtocol.CONTROL_UUID -> {
                     if (status == BluetoothGatt.GATT_SUCCESS) {
-                        BleServerStatus.update { it.copy(lastMessage = "已发送查找手表命令") }
+                        BleServerStatus.update { it.copy(lastMessage = "已发送$controlWriteDescription") }
                     } else {
-                        BleServerStatus.update { it.copy(lastMessage = "查找手表命令发送失败：$status") }
+                        BleServerStatus.update {
+                            it.copy(lastMessage = "$controlWriteDescription 发送失败：$status")
+                        }
                     }
                 }
                 BleProtocol.SYNC_UUID -> handler.post {
@@ -770,6 +796,16 @@ class BleServerService : Service() {
                 Log.i(TAG, "Watch deleted cached notification id=$id")
             }
             BleProtocol.PHONE_COMMAND_PHOTO_REQUEST -> requestLatestPhoto()
+            BleProtocol.PHONE_COMMAND_OTA_STATUS -> {
+                val otaStatus = BleProtocol.decodeOtaStatus(packet)
+                if (otaStatus == null) {
+                    Log.w(TAG, "Ignored malformed OTA status packet")
+                    return
+                }
+                BleServerStatus.update {
+                    it.copy(otaStatus = otaStatus, lastMessage = otaStatusMessage(otaStatus.state))
+                }
+            }
             else -> Log.w(TAG, "Ignored unknown watch state: 0x%02X".format(packet[0].toInt() and 0xff))
         }
     }
@@ -1697,6 +1733,7 @@ class BleServerService : Service() {
 
         watchSequence = (watchSequence + 1).toByte()
         val packet = BleProtocol.packet(BleProtocol.WATCH_COMMAND_FIND_START, watchSequence)
+        controlWriteDescription = "查找手表命令"
         pendingFindWatch = false
         val started = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1721,6 +1758,64 @@ class BleServerService : Service() {
             pendingFindWatch = true
             BleServerStatus.update { it.copy(lastMessage = "查找手表命令未能发送") }
         }
+    }
+
+    private fun sendOtaCommand(command: Byte) {
+        val description = if (command == BleProtocol.WATCH_COMMAND_OTA_INSTALL) {
+            "安装更新命令"
+        } else {
+            "检查更新命令"
+        }
+        if (!BleServerStatus.state.value.commandChannelReady) {
+            pendingOtaCommand = command
+            BleServerStatus.update { it.copy(lastMessage = "等待手表连接后发送$description") }
+            return
+        }
+        val gatt = bluetoothGatt
+        val characteristic = controlCharacteristic
+        if (gatt == null || characteristic == null) {
+            pendingOtaCommand = command
+            BleServerStatus.update { it.copy(lastMessage = "手表命令通道暂不可用") }
+            return
+        }
+
+        watchSequence = (watchSequence + 1).toByte()
+        val packet = BleProtocol.packet(command, watchSequence)
+        pendingOtaCommand = null
+        controlWriteDescription = description
+        val started = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                gatt.writeCharacteristic(
+                    characteristic,
+                    packet,
+                    BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                ) == BluetoothStatusCodes.SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                characteristic.value = packet
+                @Suppress("DEPRECATION")
+                characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                @Suppress("DEPRECATION")
+                gatt.writeCharacteristic(characteristic)
+            }
+        } catch (exception: SecurityException) {
+            setError("蓝牙连接权限已被撤销")
+            false
+        }
+        if (!started) {
+            pendingOtaCommand = command
+            BleServerStatus.update { it.copy(lastMessage = "$description 未能发送") }
+        }
+    }
+
+    private fun otaStatusMessage(state: WatchOtaState): String = when (state) {
+        WatchOtaState.IDLE -> "手表 OTA 已就绪"
+        WatchOtaState.CHECKING -> "手表正在检查更新"
+        WatchOtaState.UPDATE_AVAILABLE -> "手表发现了新版本"
+        WatchOtaState.UP_TO_DATE -> "手表当前已是最新版本"
+        WatchOtaState.PREPARING -> "手表正在检查升级条件"
+        WatchOtaState.REBOOTING -> "手表即将重启并开始升级"
+        WatchOtaState.FAILED -> "手表 OTA 操作失败，请在手表上查看原因"
     }
 
     private fun startRinging(sequence: Byte) {
@@ -1765,6 +1860,7 @@ class BleServerService : Service() {
         Log.e(TAG, message)
         protocolIncompatible = true
         pendingFindWatch = false
+        pendingOtaCommand = null
         pendingScanFallbackReason = null
         handler.removeCallbacks(reconnectTask)
         stopScan()

@@ -11,6 +11,25 @@ import java.util.zip.CRC32
 
 class BleProtocolTest {
     @Test
+    fun otaStatusPacketDecodesStateAndProgress() {
+        val status = BleProtocol.decodeOtaStatus(
+            byteArrayOf(BleProtocol.PHONE_COMMAND_OTA_STATUS, 7, 2, 100)
+        )
+
+        assertEquals(WatchOtaState.UPDATE_AVAILABLE, status?.state)
+        assertEquals(100, status?.progressPercent)
+    }
+
+    @Test
+    fun malformedOtaStatusPacketIsRejected() {
+        assertEquals(null, BleProtocol.decodeOtaStatus(byteArrayOf(0x06, 1, 2)))
+        assertEquals(
+            null,
+            BleProtocol.decodeOtaStatus(byteArrayOf(0x06, 1, 2, 101.toByte()))
+        )
+    }
+
+    @Test
     fun cityPacketIncludesOpcodeAndAsciiName() {
         val packet = BleProtocol.buildCitySyncPacket("Shenzhen")
 
